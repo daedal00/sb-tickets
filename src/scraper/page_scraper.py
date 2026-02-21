@@ -1,15 +1,13 @@
-"""Single event scrape orchestration."""
+"""Single event scrape orchestration — fast DOM-based extraction."""
 
 import time
 from dataclasses import dataclass
 
 from src.config import config
 from src.monitoring.logger import log
-from src.proxy.proxy_manager import ProxyManager, ProxySession
+from src.proxy.proxy_manager import ProxySession
 from src.scraper.browser_pool import create_driver, close_driver
-from src.scraper.fingerprint import generate_fingerprint
-from src.scraper.network_interceptor import NetworkInterceptor
-from src.utils.timing import pre_navigation_delay, post_load_delay
+from src.scraper.network_interceptor import NetworkInterceptor, CapturedOffer
 
 
 @dataclass
@@ -19,7 +17,6 @@ class ScrapeResult:
     listings: list[dict]
     elapsed_s: float
     error: str = ""
-    proxy_ip: str = ""
 
 
 def scrape_event(
@@ -27,62 +24,37 @@ def scrape_event(
     proxy_session: ProxySession,
     verify_ip: bool = True,
 ) -> ScrapeResult:
-    """Scrape a single TM event page and capture listing data.
+    """Scrape a single TM event page and extract ticket data from the DOM.
 
     Flow:
-    1. Create fresh driver with unique fingerprint + proxy
-    2. Enable CDP network interception
-    3. Navigate to TM event page (SB handles Akamai challenge)
-    4. Wait for and capture listing API responses
-    5. Extract listing data from captured responses
-    6. Close driver (fresh context per event)
+    1. Create fresh UC driver (clean fingerprint)
+    2. Navigate to TM event page
+    3. Wait for DOM to render quick-picks ticket elements
+    4. Extract section, row, price, fees from DOM
+    5. Close driver
     """
     start = time.time()
-    fingerprint = generate_fingerprint()
     driver = None
 
     try:
         driver = create_driver(
             proxy_session,
-            fingerprint,
-            headless=True,
+            headless=False,
             verify_ip=verify_ip,
         )
 
-        # Enable CDP network interception before navigation
         interceptor = NetworkInterceptor(driver=driver)
-        interceptor.enable()
 
-        # Enable performance logging for CDP events
-        driver.execute_cdp_cmd(
-            "Performance.enable",
-            {},
-        )
-
-        # Human-like pre-navigation delay
-        pre_navigation_delay()
-
-        # Navigate to TM event page
+        # Navigate directly
         url = f"https://www.ticketmaster.com/event/{event_id}"
         log.info(f"Navigating to {url}")
+        driver.get(url)
 
-        try:
-            driver.uc_open_with_reconnect(url, reconnect_time=6)
-        except Exception as e:
-            log.warning(f"Navigation error for {event_id}, trying standard get: {e}")
-            driver.get(url)
+        # Poll DOM for ticket elements (polls every 1s, times out at PAGE_TIMEOUT_S)
+        offers = interceptor.poll_and_parse(timeout_s=config.PAGE_TIMEOUT_S)
 
-        # Post-load delay (human-like)
-        post_load_delay()
-
-        # Simulate minimal human interaction
-        _simulate_human_behavior(driver)
-
-        # Poll for listing API responses
-        captured = interceptor.poll_responses(timeout_s=config.PAGE_TIMEOUT_S)
-        listings = interceptor.get_all_listings()
-
-        interceptor.disable()
+        # Convert CapturedOffer objects to dicts for CSV output
+        listings = [_offer_to_dict(o) for o in offers]
 
         elapsed = time.time() - start
         log.info(
@@ -112,11 +84,26 @@ def scrape_event(
             close_driver(driver)
 
 
-def _simulate_human_behavior(driver) -> None:
-    """Minimal human-like interaction to appear natural."""
-    try:
-        # Small scroll to simulate reading
-        driver.execute_script("window.scrollBy(0, Math.random() * 300 + 100);")
-        time.sleep(0.5 + 0.5 * __import__("random").random())
-    except Exception:
-        pass
+def _offer_to_dict(offer: CapturedOffer) -> dict:
+    """Convert a CapturedOffer to a flat dict for CSV output."""
+    seats = ""
+    if offer.seat_from and offer.seat_to:
+        seats = f"{offer.seat_from}-{offer.seat_to}"
+    elif offer.seat_from:
+        seats = offer.seat_from
+
+    return {
+        "section": offer.section,
+        "row": offer.row,
+        "seats": seats,
+        "qty": offer.qty,
+        "total_price": offer.total_price,
+        "list_price": offer.list_price,
+        "face_value": offer.face_value,
+        "currency": offer.currency,
+        "total_fees": round(offer.total_fees, 2),
+        "type": offer.inventory_type,
+        "seller_notes": offer.seller_notes,
+        "offer_id": offer.offer_id,
+        "listing_id": offer.listing_id,
+    }

@@ -1,69 +1,75 @@
-"""Gzip + upload compact listings to S3.
+"""Save compact listings to a local CSV file for testing.
 
-Matches S3Helper.UploadApiResponseToS3() pattern from s3Helper.cs:112-161.
-Path: tmscrape/{yyyy-MM-dd}/{eventId}/{HHmmss}.json.gz
+Temporarily replaces S3 upload functionality for local testing.
+Path: test_output.csv
 """
 
-import gzip
-import json
+import csv
+import os
 from datetime import datetime, timezone
 
-import boto3
-from botocore.exceptions import ClientError
-
-from src.config import config
 from src.monitoring.logger import log
 from src.utils.retry import retry_with_backoff
 
+# Column order for CSV output
+CSV_FIELDS = [
+    "timestamp",
+    "event_id",
+    "section",
+    "row",
+    "seats",
+    "qty",
+    "total_price",
+    "list_price",
+    "face_value",
+    "currency",
+    "total_fees",
+    "type",
+    "seller_notes",
+    "offer_id",
+    "listing_id",
+]
 
-_s3_client = None
 
-
-def _get_s3_client():
-    global _s3_client
-    if _s3_client is None:
-        _s3_client = boto3.client("s3", region_name=config.S3_REGION)
-    return _s3_client
-
-
-def build_s3_key(event_id: str, now: datetime | None = None) -> str:
-    """Build S3 key: tmscrape/{yyyy-MM-dd}/{eventId}/{HHmmss}.json.gz"""
-    if now is None:
-        now = datetime.now(timezone.utc)
-    date_str = now.strftime("%Y-%m-%d")
-    time_str = now.strftime("%H%M%S")
-    return f"{config.S3_PREFIX}/{date_str}/{event_id}/{time_str}.json.gz"
-
-
-@retry_with_backoff(max_retries=3, base_delay=1.0, retryable=(ClientError, OSError))
+@retry_with_backoff(max_retries=3, base_delay=1.0, retryable=(OSError,))
 def upload_listings(event_id: str, compact_listings: list[dict]) -> str:
-    """Gzip compress and upload compact listings to S3.
+    """Save listings to a local CSV file for testing.
 
     Args:
         event_id: TM event ID.
-        compact_listings: List of compact format dicts.
+        compact_listings: List of offer dicts from page_scraper.
 
     Returns:
-        S3 key of uploaded object.
+        The output file path.
     """
-    s3_key = build_s3_key(event_id)
+    if not compact_listings:
+        log.warning(f"No listings to save for event {event_id}")
+        return ""
 
-    json_bytes = json.dumps(compact_listings).encode("utf-8")
-    gzipped = gzip.compress(json_bytes)
+    file_path = "test_output.csv"
+    file_exists = os.path.isfile(file_path)
+    timestamp = datetime.now(timezone.utc).isoformat()
 
-    _get_s3_client().put_object(
-        Bucket=config.S3_BUCKET,
-        Key=s3_key,
-        Body=gzipped,
-        Metadata={
-            "event_id": event_id,
-            "source": "tmscrape",
-            "listing_count": str(len(compact_listings)),
-        },
-    )
+    try:
+        with open(file_path, 'a', newline='', encoding='utf-8') as f:
+            writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction='ignore')
 
-    log.info(
-        f"S3 upload OK: s3://{config.S3_BUCKET}/{s3_key} "
-        f"({len(compact_listings)} listings, {len(gzipped)} bytes)"
-    )
-    return s3_key
+            if not file_exists:
+                writer.writeheader()
+
+            for item in compact_listings:
+                row = {
+                    "timestamp": timestamp,
+                    "event_id": event_id,
+                    **item,
+                }
+                writer.writerow(row)
+
+        log.info(
+            f"CSV save OK: {file_path} "
+            f"({len(compact_listings)} listings for event {event_id})"
+        )
+        return file_path
+    except Exception as e:
+        log.error(f"Failed to write CSV for event {event_id}: {e}")
+        raise

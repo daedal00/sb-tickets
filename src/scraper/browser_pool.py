@@ -1,75 +1,51 @@
-"""Manages SeleniumBase UC CDP driver instances with fingerprint diversity."""
+"""Manages SeleniumBase UC CDP driver instances."""
 
 from seleniumbase import Driver
 
 from src.monitoring.logger import log
 from src.proxy.ip_guard import verify_proxy_ip
 from src.proxy.proxy_manager import ProxySession
-from src.scraper.fingerprint import Fingerprint, generate_fingerprint
 
 
 def create_driver(
     proxy_session: ProxySession,
-    fingerprint: Fingerprint | None = None,
     headless: bool = True,
     verify_ip: bool = True,
 ) -> Driver:
-    """Create a fresh SeleniumBase UC CDP driver with unique fingerprint.
+    """Create a fresh SeleniumBase UC CDP driver.
 
-    Each driver gets:
-    - Unique proxy session (different residential IP)
-    - Unique User-Agent from curated pool
-    - Unique screen resolution
-    - Fresh cookie/storage context
+    Each driver gets a fresh cookie/storage context.
+    SeleniumBase UC mode handles fingerprint stealth automatically.
 
     Args:
-        proxy_session: StarVPN proxy session for this driver.
-        fingerprint: Browser fingerprint. Generated if not provided.
-        headless: Use CDP-based headless mode (not --headless flag).
+        proxy_session: Proxy session for this driver.
+        headless: Use CDP-based headless mode.
         verify_ip: Run IP guard check before creating driver.
 
     Returns:
         Configured SeleniumBase Driver instance.
     """
-    if fingerprint is None:
-        fingerprint = generate_fingerprint()
+    from src.config import config
+    
+    # Determine if we should use a proxy
+    use_proxy = bool(config.PROXY_HOST)
 
-    if verify_ip:
+    if verify_ip and use_proxy:
         verify_proxy_ip(proxy_session.url)
 
-    log.info(
-        f"Creating driver: proxy={proxy_session.session_id}, "
-        f"ua={fingerprint.user_agent[:50]}..., "
-        f"res={fingerprint.screen_width}x{fingerprint.screen_height}"
-    )
+    proxy_display = proxy_session.host if use_proxy else "LOCAL"
+    log.info(f"Creating driver: proxy={proxy_display}, headless={headless}")
 
-    driver = Driver(
-        uc=True,
-        uc_cdp=True,
-        proxy=proxy_session.selenium_proxy,
-        agent=fingerprint.user_agent,
-        headless2=headless,  # CDP-based headless, not --headless flag
-    )
+    driver_args = {
+        "uc": True,
+        "uc_cdp": True,
+        "headless2": headless,
+    }
+    
+    if use_proxy:
+        driver_args["proxy"] = proxy_session.selenium_proxy
 
-    # Set window size to match fingerprint resolution
-    driver.set_window_size(fingerprint.screen_width, fingerprint.screen_height)
-
-    # Override timezone and platform via CDP
-    try:
-        driver.execute_cdp_cmd(
-            "Emulation.setTimezoneOverride",
-            {"timezoneId": fingerprint.timezone},
-        )
-    except Exception as e:
-        log.warning(f"Could not set timezone override: {e}")
-
-    try:
-        driver.execute_cdp_cmd(
-            "Emulation.setLocaleOverride",
-            {"locale": fingerprint.locale},
-        )
-    except Exception as e:
-        log.debug(f"Locale override not supported: {e}")
+    driver = Driver(**driver_args)
 
     return driver
 

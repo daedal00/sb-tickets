@@ -12,6 +12,12 @@ class Config:
     PROXY_PASS: str = os.getenv("PROXY_PASS", "")
     PROXY_TYPE: str = os.getenv("PROXY_TYPE", "socks5")
 
+    # StarVPN IP Rotation API
+    STARVPN_EMAIL: str = os.getenv("STARVPN_EMAIL", "")
+    STARVPN_AUTH_TOKEN: str = os.getenv("STARVPN_AUTH_TOKEN", "")
+    STARVPN_SLOT_PORT: str = os.getenv("STARVPN_SLOT_PORT", "")
+    STARVPN_IP_TYPE: str = os.getenv("STARVPN_IP_TYPE", "")
+
     # S3
     S3_BUCKET: str = os.getenv("S3_BUCKET", "vk-ticket-api-history")
     S3_REGION: str = os.getenv("S3_REGION", "us-west-2")

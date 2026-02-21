@@ -7,9 +7,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 from src.config import config
-from src.data.compact_converter import to_compact_list
-from src.data.tm_parser import parse_tm_listings
-from src.data.validators import validate_compact_listings
 from src.monitoring.logger import log
 from src.proxy.proxy_manager import ProxyManager
 from src.scheduler.rate_limiter import RateLimiter
@@ -143,41 +140,33 @@ class JobQueue:
                 inter_event_delay()
 
     def _handle_success(self, event: EventToScrape, result: ScrapeResult) -> None:
-        """Parse, convert, validate, and upload successful scrape results."""
-        # Parse raw TM listings
-        parsed = parse_tm_listings(result.listings)
-        if not parsed:
-            log.warning(f"Event {event.event_id}: no parseable listings")
+        """Upload successful scrape results directly to CSV.
+
+        The new network interceptor already parses offers into clean dicts,
+        so we skip the old parse/convert/validate pipeline.
+        """
+        listings = result.listings
+        if not listings:
+            log.warning(f"Event {event.event_id}: no listings to save")
             with self._lock:
                 self._summary.failed += 1
             return
 
-        # Convert to compact format
-        compact = to_compact_list(parsed)
-
-        # Validate
-        valid = validate_compact_listings(compact, event.event_id)
-        if not valid:
-            log.warning(f"Event {event.event_id}: no valid listings after validation")
-            with self._lock:
-                self._summary.failed += 1
-            return
-
-        # Upload to S3
+        # Upload (write to CSV in test mode)
         if not self.dry_run:
             try:
-                upload_listings(event.event_id, valid)
+                upload_listings(event.event_id, listings)
             except Exception as e:
-                log.error(f"Event {event.event_id}: S3 upload failed: {e}")
+                log.error(f"Event {event.event_id}: save failed: {e}")
                 with self._lock:
                     self._summary.failed += 1
                 return
         else:
-            log.info(f"[DRY RUN] Would upload {len(valid)} listings for {event.event_id}")
+            log.info(f"[DRY RUN] Would save {len(listings)} listings for {event.event_id}")
 
         with self._lock:
             self._summary.success += 1
-            self._summary.total_listings += len(valid)
+            self._summary.total_listings += len(listings)
             self._processed_count += 1
 
         # Progress logging

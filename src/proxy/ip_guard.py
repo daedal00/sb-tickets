@@ -1,6 +1,6 @@
 """Kill-switch: verify proxy IP != home IP before every scrape."""
 
-import urllib.request
+import requests
 
 from src.config import config
 from src.monitoring.logger import log
@@ -12,21 +12,25 @@ class IPLeakError(Exception):
 
 def get_current_ip(proxy_url: str = "") -> str:
     """Get the external IP seen by the internet, optionally through a proxy."""
+    proxies = {}
     if proxy_url:
-        proxy_handler = urllib.request.ProxyHandler({
+        proxies = {
             "http": proxy_url,
             "https": proxy_url,
-        })
-        opener = urllib.request.build_opener(proxy_handler)
-    else:
-        opener = urllib.request.build_opener()
+        }
 
-    req = urllib.request.Request(
-        "https://api.ipify.org",
-        headers={"User-Agent": "Mozilla/5.0"},
-    )
-    with opener.open(req, timeout=15) as resp:
-        return resp.read().decode().strip()
+    try:
+        resp = requests.get(
+            "https://api.ipify.org",
+            headers={"User-Agent": "Mozilla/5.0"},
+            proxies=proxies,
+            timeout=15
+        )
+        resp.raise_for_status()
+        return resp.text.strip()
+    except Exception as e:
+        log.error(f"Failed to check IP via ipify.org: {e}")
+        raise
 
 
 def verify_proxy_ip(proxy_url: str) -> str:
@@ -52,7 +56,7 @@ def verify_proxy_ip(proxy_url: str) -> str:
 def startup_check() -> None:
     """Run IP guard at startup. Verifies proxy is working and safe."""
     if not config.PROXY_HOST:
-        log.warning("No proxy configured -- skipping startup IP check")
+        log.warning("No proxy configured -- bypass mode enabled. Scraping from local IP.")
         return
 
     proxy_url = config.proxy_url
